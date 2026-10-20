@@ -99,14 +99,27 @@ function acclsc_get_orderby($ids, $type) {
 
 // Function to validate the post type
 function acclsc_valid_post_type($type) {
+    if (!is_string($type)) {
+        return false;
+    }
+    $type = trim($type);
+    if (in_array($type, array('any', 'tax_term'), true)) {
+        return true;
+    }
     $post_types = get_post_types(array('public' => true), 'names');
-    return in_array($type, $post_types) || $type == 'any' || $type="tax_term";
+    foreach (explode(',', $type) as $post_type) {
+        $post_type = trim($post_type);
+        if ($post_type === '' || !in_array($post_type, $post_types, true)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Function to return an error message for invalid post types
 function acclsc_invalid_post_type_message($type) {
     $post_types = get_post_types(array('public' => true), 'names');
-    $output = '<p><strong>' . $type . '</strong> ' . __('is not a public post type on this website.') . '</p>';
+    $output = '<p><strong>' . esc_html(is_scalar($type) ? (string) $type : '') . '</strong> ' . __('is not a public post type on this website.') . '</p>';
     $output .= '<ul>';
     foreach ($post_types as $cpt) {
         $output .= '<li>' . $cpt . '</li>';
@@ -143,8 +156,7 @@ function acclsc_enqueue_styles() {
  */
 
 // Function to build WP_Query arguments with support for multiple terms and exclusion terms
-function acclsc_build_query_args($type, $show, $orderby, $order, $ignore_sticky_posts, $tax, $term, $exclude, $ids, $show_pagination) {
-
+function acclsc_build_query_args($type, $show, $orderby, $order, $ignore_sticky_posts, $tax, $term, $exclude, $ids, $show_pagination, $tax2 = '', $term2 = '', $exclude2 = '') {
     $paged = ($show_pagination) ? (get_query_var('paged')) ? get_query_var('paged') : 1 : 1;
 
     // Convert `$type` to an array if it contains multiple post types
@@ -189,6 +201,33 @@ function acclsc_build_query_args($type, $show, $orderby, $order, $ignore_sticky_
         $args['post__in'] = $ids;
     }
 
+    // Optional second taxonomy: keep legacy filters intact and AND every clause.
+    if ($tax2 !== '' || $term2 !== '' || $exclude2 !== '') {
+        $tax2 = trim($tax2);
+        if (!taxonomy_exists($tax2)) {
+            // Invalid or missing taxonomy must not broaden the requested query.
+            $args['post__in'] = array(0);
+            return $args;
+        }
+        foreach (array('IN' => $term2, 'NOT IN' => $exclude2) as $operator => $value) {
+            $terms = array_values(array_unique(array_filter(array_map(function ($slug) {
+                return sanitize_title(trim($slug));
+            }, explode(',', $value)), function ($slug) {
+                return $slug !== '';
+            })));
+            if (!empty($terms)) {
+                $args['tax_query'][] = array(
+                    'taxonomy' => $tax2,
+                    'field' => 'slug',
+                    'terms' => $terms,
+                    'operator' => $operator
+                );
+            } elseif ($operator === 'IN' && trim($value) !== '') {
+                $args['post__in'] = array(0);
+            }
+        }
+    }
+
     return $args;
 }
 
@@ -205,9 +244,7 @@ function acclsc_handle_subtax_query($query_args, $subtaxes, $timber, $template, 
             'taxonomy' => $subtax,
             'hide_empty' => true
         ));
-        if (!empty($terms) && !is_wp_error($terms)) {
-            $terms_by_taxonomy[$subtax] = $terms;
-        }
+        $terms_by_taxonomy[$subtax] = is_wp_error($terms) ? [] : $terms;
     }
 
     // Handle single subtax case
@@ -237,22 +274,15 @@ function acclsc_handle_subtax_query($query_args, $subtaxes, $timber, $template, 
         foreach ($terms_by_taxonomy[$subtaxonomies[0]] as $term_1) {
             foreach ($terms_by_taxonomy[$subtaxonomies[1]] as $term_2) {
                 $subtax_query_args = $query_args;
-                $subtax_query_args['tax_query'] = array('relation' => 'AND',
-                                                        array(
-                                                            'taxonomy' => $subtaxonomies[0],
-                                                            'field' => 'slug',
-                                                            'terms' => $term_1->slug
-                                                        ),
-                                                        array(
-                                                            'taxonomy' => $subtaxonomies[1],
-                                                            'field' => 'slug',
-                                                            'terms' => $term_2->slug
-                                                        ),
-                                                        array(
-                                                            'taxonomy' => $query_args['tax_query'][0]['taxonomy'],
-                                                            'field' => 'slug',
-                                                            'terms' => $query_args['tax_query'][0]['terms']
-                                                        )
+                $subtax_query_args['tax_query'][] = array(
+                    'taxonomy' => $subtaxonomies[0],
+                    'field' => 'slug',
+                    'terms' => $term_1->slug
+                );
+                $subtax_query_args['tax_query'][] = array(
+                    'taxonomy' => $subtaxonomies[1],
+                    'field' => 'slug',
+                    'terms' => $term_2->slug
                 );
 
                 $query = new WP_Query($subtax_query_args);
@@ -289,10 +319,6 @@ function acclsc_handle_tax_query($tax, $show, $orderby, $order, $template){
     );
 
     $terms = get_terms($args);
-
-    if (is_wp_error($terms) || empty($terms)) {
-        return '<p><strong>No terms found in taxonomy:</strong> ' . esc_html($tax) . '</p>';
-    }
 
     return $terms;
 
@@ -386,6 +412,9 @@ if (!function_exists('acclsc_sc')) {
             'class' => 'c-accl-post-list',
             'tax' => '',
             'term' => '',
+            'tax2' => '',
+            'term2' => '',
+            'exclude2' => '',
             'subtax' => '', // New subtax parameter
             'timber' => false,
             'exclude' => '',
@@ -402,6 +431,8 @@ if (!function_exists('acclsc_sc')) {
         if (!acclsc_valid_post_type($type)) {
             return acclsc_invalid_post_type_message($type);
         }
+        // Use the same trimmed names for template selection and every query path.
+        $type = implode(',', array_map('trim', explode(',', $type)));
 
         // Check if Timber is requested and available
         if ($timber !== false) {
@@ -460,13 +491,21 @@ if (!function_exists('acclsc_sc')) {
             $output .= '<div class="' . esc_attr($class) . '">';
         }
 
+        // Build the shared base query before either ordinary or grouped post loops.
+        if ($collections == false && $type != 'tax_term') {
+            $query_args = acclsc_build_query_args($type, $show, $orderby, $order, $ignore_sticky_posts, $tax, $term, $exclude, $ids, $show_pagination, $tax2, $term2, $exclude2);
+        }
+
         // Determine if we are getting taxonomy terms, a simple list of post, or post grouped by taxonomy terms.
         if ($collections != false || $type == 'tax_term' )
         {
             $terms = acclsc_handle_tax_query($tax, $show, $orderby, $order, $template);
 
-            if (!empty($terms))
-            {
+            if (is_wp_error($terms)) {
+                $output .= '<p><strong>Unable to load terms for taxonomy:</strong> ' . esc_html($tax) . '. ' . esc_html($terms->get_error_message()) . '</p>';
+            } elseif (empty($terms)) {
+                $output .= '<p><strong>No terms found in taxonomy:</strong> ' . esc_html($tax) . '</p>';
+            } else {
                 if ($timber && class_exists('Timber'))
                 {
 
@@ -481,9 +520,6 @@ if (!function_exists('acclsc_sc')) {
             }
 
         } elseif (empty($subtax)) {
-
-            // Main Query Arguments
-            $query_args = acclsc_build_query_args($type, $show, $orderby, $order, $ignore_sticky_posts, $tax, $term, $exclude, $ids, $show_pagination);
 
             // Execute the query
             $query = new WP_Query($query_args);
@@ -518,7 +554,7 @@ if (!function_exists('acclsc_sc')) {
             $output .= '</div>';
         }
 
-        if ($show_pagination && $query->max_num_pages > 1) {
+        if ($show_pagination && isset($query) && $query->max_num_pages > 1) {
             $paged = (get_query_var('paged')) ? get_query_var('paged') : 1;
             $output .= '<div class="pagination">';
             $output .= paginate_links(array(

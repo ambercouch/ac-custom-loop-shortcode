@@ -44,6 +44,20 @@ Groups posts by categories, then by tags within each category.
 `[ac_custom_loop type="post" tax="post_tag" term="foo,bar" exclude="baz"]`
 This displays posts tagged with `foo` and `bar`, but excludes those tagged with `baz`.
 
+**Filter posts by a second taxonomy:**
+`tax2` names another registered taxonomy. `term2` includes its comma-separated term slugs; `exclude2` excludes its comma-separated term slugs. Either or both may be supplied. Slugs are trimmed, sanitised and deduplicated; empty entries are ignored.
+
+`[ac_custom_loop type="post" tax="category" term="news" tax2="post_tag" term2="featured"]`
+Matches category `news` AND tag `featured`.
+
+`[ac_custom_loop type="post" tax="category" term="news" tax2="post_tag" exclude2="featured"]`
+Matches category `news` AND excludes tag `featured`, including posts without any tags.
+
+`[ac_custom_loop type="post" tax2="post_tag" term2="featured, latest" exclude2="archived"]`
+Matches either included tag AND excludes `archived`. All second-taxonomy clauses are ANDed with existing filters and preserved during `subtax` grouping. Existing attributes and their behaviour are unchanged when these optional attributes are omitted. These attributes filter posts, not taxonomy-term collections.
+
+An invalid or missing `tax2` when second-taxonomy attributes are supplied returns no posts rather than ignoring the filter. A non-empty inclusion list that normalises to no slugs also returns no posts.
+
 **Display post tag terms:**
 `[ac_custom_loop type="category" tax="post_tag" ]`
 This displays all your category terms and link to those post.
