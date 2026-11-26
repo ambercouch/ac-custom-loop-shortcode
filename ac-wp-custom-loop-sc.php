@@ -398,6 +398,8 @@ function acclsc_render_terms_php_template( $term, $template){
 if (!function_exists('acclsc_sc')) {
 
     function acclsc_sc($atts) {
+        $atts = apply_filters('acclsc_shortcode_attributes', (array) $atts);
+        if (!empty($atts['load_more'])) { return acclsc_load_more_render((string) $atts['load_more']); }
         extract(shortcode_atts(array(
             'type' => 'post',
             'collections' => false,
@@ -573,3 +575,5 @@ if (!function_exists('acclsc_sc')) {
 
     add_shortcode('ac_custom_loop', 'acclsc_sc');
 }
+
+require_once __DIR__ . '/includes/load-more.php';
